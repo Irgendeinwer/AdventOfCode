@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 def part1(data: str) -> int | str:
     COLORS = "roygbv"
     pos = 0
@@ -17,8 +15,8 @@ def part2(data: str) -> int | str:
     return part1(rearranged)
 
 if __name__ == "__main__":
-    from pathlib import Path
     import sys
+    from pathlib import Path
 
     default_input = Path(__file__).parents[2] / "inputs" / "2026" / "day02.txt"
     input_path = Path(sys.argv[1]) if len(sys.argv) > 1 else default_input
