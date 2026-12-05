@@ -37,7 +37,7 @@
 
           aoc-tui = python.pkgs.buildPythonApplication {
             pname = "aoc-tui";
-            version = "0.2.0";
+            version = "0.3.0";
 
             # Only include app sources & app tests so user AoC solutions never
             # trigger rebuilds of the TUI derivation.

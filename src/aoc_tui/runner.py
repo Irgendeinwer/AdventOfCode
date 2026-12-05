@@ -1,17 +1,17 @@
-from __future__ import annotations
-
 import asyncio
 import json
 import os
 import shutil
 import sys
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from aoc_tui.storage import Workspace, atomic_write_text
 
-SOLUTION_TEMPLATE = '''from __future__ import annotations
+SOLUTION_TEMPLATE = '''import sys
+from pathlib import Path
 
 SAMPLE = {sample_literal}
 
@@ -41,9 +41,6 @@ def test_part2() -> None:
 
 
 if __name__ == "__main__":
-    from pathlib import Path
-    import sys
-
     default_input = Path(__file__).parents[2] / "inputs" / "{year}" / "day{day:02d}.txt"
     input_path = Path(sys.argv[1]) if len(sys.argv) > 1 else default_input
     data = input_path.read_text(encoding="utf-8").rstrip("\\n")
@@ -92,8 +89,7 @@ except Exception:
 
 def _find_fn(names):
     for name in names:
-        fn = getattr(mod, name, None)
-        if callable(fn):
+        if callable(fn := getattr(mod, name, None)):
             return fn
     return None
 
@@ -167,7 +163,7 @@ _write_res(res)
 """
 
 
-@dataclass
+@dataclass(slots=True)
 class RunResult:
     mode: str
     ok: bool
@@ -197,22 +193,18 @@ def format_sample_literal(sample: str) -> str:
 
 
 def resolve_python(workspace: Workspace) -> str:
-    explicit = os.environ.get("AOC_PYTHON", "").strip()
-    if explicit:
+    if explicit := os.environ.get("AOC_PYTHON", "").strip():
         return explicit
 
-    venv = os.environ.get("VIRTUAL_ENV", "").strip()
-    if venv:
-        cand = Path(venv) / "bin" / "python"
-        if cand.exists():
-            return str(cand)
+    if (venv := os.environ.get("VIRTUAL_ENV", "").strip()) and (
+        cand := Path(venv) / "bin" / "python"
+    ).exists():
+        return str(cand)
 
-    local_venv = workspace.root / ".venv" / "bin" / "python"
-    if local_venv.exists():
+    if (local_venv := workspace.root / ".venv" / "bin" / "python").exists():
         return str(local_venv)
 
-    nix_py = os.environ.get("AOC_SOLUTION_PYTHON", "").strip()
-    if nix_py and Path(nix_py).exists():
+    if (nix_py := os.environ.get("AOC_SOLUTION_PYTHON", "").strip()) and Path(nix_py).exists():
         return nix_py
 
     return sys.executable
@@ -233,12 +225,10 @@ def ensure_solution_file(workspace: Workspace, day: int, sample: str = "") -> Pa
 
 def find_editor() -> str:
     for env_var in ("AOC_EDITOR", "VISUAL", "EDITOR"):
-        val = os.environ.get(env_var, "").strip()
-        if val:
+        if val := os.environ.get(env_var, "").strip():
             return val
     for binary in ("nvim", "vim", "hx", "nano", "vi"):
-        found = shutil.which(binary)
-        if found:
+        if found := shutil.which(binary):
             return found
     return "vi"
 
@@ -248,7 +238,7 @@ async def _exec_with_timeout(
     *,
     cwd: Path,
     stdin_bytes: bytes | None = None,
-    timeout: float = 30.0,
+    timeout_seconds: float = 30.0,
 ) -> tuple[int, str, str, bool]:
     proc = await asyncio.create_subprocess_exec(
         *args,
@@ -258,31 +248,25 @@ async def _exec_with_timeout(
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(
-            proc.communicate(input=stdin_bytes),
-            timeout=timeout,
-        )
+        async with asyncio.timeout(timeout_seconds):
+            stdout_b, stderr_b = await proc.communicate(input=stdin_bytes)
         return (
             proc.returncode or 0,
             stdout_b.decode("utf-8", errors="replace"),
             stderr_b.decode("utf-8", errors="replace"),
             False,
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         if proc.returncode is None:
-            try:
+            with suppress(ProcessLookupError):
                 proc.kill()
-                await proc.wait()
-            except ProcessLookupError:
-                pass
-        return -1, "", f"Execution timed out after {timeout:.0f}s.", True
+            await proc.wait()
+        return -1, "", f"Execution timed out after {timeout_seconds:g}s.", True
     except BaseException:
         if proc.returncode is None:
-            try:
+            with suppress(ProcessLookupError):
                 proc.kill()
-                await proc.wait()
-            except ProcessLookupError:
-                pass
+            await proc.wait()
         raise
 
 
@@ -291,7 +275,7 @@ async def run_solution(
     day: int,
     *,
     mode: str = "run",
-    timeout: float = 30.0,
+    timeout_seconds: float = 30.0,
 ) -> RunResult:
     sol_path = workspace.solution_path(day)
     if not sol_path.exists():
@@ -313,11 +297,10 @@ async def run_solution(
         )
 
     python_exe = resolve_python(workspace)
-    fd, tmp_res_str = tempfile.mkstemp(prefix="aoc_res_", suffix=".json")
-    os.close(fd)
-    res_path = Path(tmp_res_str)
+    payload = None
 
-    try:
+    with tempfile.TemporaryDirectory(prefix="aoc_res_") as tmp_dir:
+        res_path = Path(tmp_dir) / "result.json"
         rc, stdout, stderr, timed_out = await _exec_with_timeout(
             [
                 python_exe,
@@ -330,17 +313,14 @@ async def run_solution(
                 str(res_path),
             ],
             cwd=workspace.root,
-            timeout=timeout,
+            timeout_seconds=timeout_seconds,
         )
 
         if timed_out:
             return RunResult(mode=mode, ok=False, output=stdout, error=stderr)
 
-        payload = None
         if res_path.exists() and res_path.stat().st_size > 0:
             payload = json.loads(res_path.read_text(encoding="utf-8"))
-    finally:
-        res_path.unlink(missing_ok=True)
 
     # Fallback: standalone script without part1/part2/solve functions
     if payload is not None and payload.get("fallback_script"):
@@ -352,16 +332,21 @@ async def run_solution(
             args,
             cwd=workspace.root,
             stdin_bytes=stdin_bytes,
-            timeout=timeout,
+            timeout_seconds=timeout_seconds,
         )
         combined = out2.strip()
         if err2.strip():
             combined = f"{combined}\n--- stderr ---\n{err2.strip()}".strip()
+        err_msg = (
+            err2.strip()
+            if (rc2 != 0 and err2.strip())
+            else (f"Exited with code {rc2}" if rc2 != 0 else None)
+        )
         return RunResult(
             mode=mode,
             ok=(rc2 == 0 and not timed_out2),
             output=combined,
-            error=err2.strip() if (rc2 != 0 and err2.strip()) else (f"Exited with code {rc2}" if rc2 != 0 else None),
+            error=err_msg,
         )
 
     clean_stdout = stdout.strip()
@@ -396,7 +381,7 @@ async def run_solution(
         pt_rc, pt_out, pt_err, pt_timeout = await _exec_with_timeout(
             [python_exe, "-m", "pytest", "-v", *test_targets],
             cwd=workspace.root,
-            timeout=timeout,
+            timeout_seconds=timeout_seconds,
         )
         if pt_timeout:
             pytest_ok = False

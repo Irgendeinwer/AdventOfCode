@@ -1,12 +1,10 @@
-from __future__ import annotations
-
 import asyncio
 import json
 import os
 import re
 import time
+from contextlib import suppress
 from dataclasses import asdict, dataclass
-from typing import Optional
 from urllib.parse import urljoin
 
 import httpx
@@ -17,12 +15,12 @@ from aoc_tui.storage import Workspace, atomic_write_text
 
 AOC_BASE = "https://adventofcode.com"
 DEFAULT_UA = (
-    "aoc-tui-nix/0.2.0 (personal Advent of Code helper; "
+    "aoc-tui-nix/0.3.0 (personal Advent of Code helper; "
     "set AOC_USER_AGENT with your contact info per AoC automation guidelines)"
 )
 
 
-@dataclass
+@dataclass(slots=True)
 class PuzzleData:
     year: int
     day: int
@@ -31,18 +29,20 @@ class PuzzleData:
     sample: str
     part1_solved: bool
     part2_solved: bool
-    part1_answer: Optional[str]
-    part2_answer: Optional[str]
+    part1_answer: str | None
+    part2_answer: str | None
     parts_unlocked: int
     fetched_at: float
     session_fingerprint: str = "anon"
 
     def star_badge(self) -> str:
-        if self.part2_solved:
-            return "★★"
-        if self.part1_solved:
-            return "★☆"
-        return "··"
+        match (self.part1_solved, self.part2_solved):
+            case (_, True):
+                return "★★"
+            case (True, False):
+                return "★☆"
+            case _:
+                return "··"
 
 
 def parse_puzzle_html(
@@ -57,28 +57,18 @@ def parse_puzzle_html(
     articles = soup.find_all("article", class_="day-desc")
 
     title = f"Day {day}"
-    if articles:
-        h2 = articles[0].find("h2")
-        if h2:
-            raw_title = h2.get_text(" ", strip=True)
-            title = raw_title.strip("- ").strip()
+    if articles and (h2 := articles[0].find("h2")):
+        title = h2.get_text(" ", strip=True).strip("- ").strip()
 
-    # Extract sample from first <pre> block inside Part 1
     sample = ""
-    if articles:
-        first_pre = articles[0].find("pre")
-        if first_pre:
-            sample = first_pre.get_text().strip("\n")
-    if not sample:
-        any_pre = soup.find("pre")
-        if any_pre:
-            sample = any_pre.get_text().strip("\n")
+    if articles and (first_pre := articles[0].find("pre")):
+        sample = first_pre.get_text().strip("\n")
+    elif any_pre := soup.find("pre"):
+        sample = any_pre.get_text().strip("\n")
 
-    # Solved status & known answers from <p class="day-success">
     answers: list[str] = []
     for p in soup.find_all("p", class_="day-success"):
-        code = p.find("code")
-        if code:
+        if code := p.find("code"):
             answers.append(code.get_text().strip())
 
     main_el = soup.find("main")
@@ -95,13 +85,11 @@ def parse_puzzle_html(
     for idx, art in enumerate(articles, start=1):
         art_copy = BeautifulSoup(str(art), "html.parser")
 
-        # Rewrite relative links to full adventofcode.com URLs
         for link in art_copy.find_all("a", href=True):
             href = str(link["href"])
             if not href.startswith("#"):
                 link["href"] = urljoin(day_url, href)
 
-        # Strip inner emphasis inside <code>/<pre> so markdownify keeps clean code spans/fences
         for code in art_copy.find_all("code"):
             raw_code = code.get_text()
             code.clear()
@@ -116,10 +104,11 @@ def parse_puzzle_html(
         if idx == 2 and part2_answer:
             md_sections.append(f"> **Part 2 Accepted Answer:** `{part2_answer}`")
 
-    if not md_sections:
-        markdown_text = f"# Day {day}\n\n_Puzzle content unavailable or not yet unlocked._"
-    else:
-        markdown_text = "\n\n---\n\n".join(md_sections)
+    markdown_text = (
+        "\n\n---\n\n".join(md_sections)
+        if md_sections
+        else f"# Day {day}\n\n_Puzzle content unavailable or not yet unlocked._"
+    )
 
     return PuzzleData(
         year=year,
@@ -195,12 +184,10 @@ class AocClient:
         fetched_at = html_path.stat().st_mtime
         fp = "anon"
         if meta_path.exists():
-            try:
+            with suppress(OSError, json.JSONDecodeError, ValueError):
                 raw = json.loads(meta_path.read_text(encoding="utf-8"))
                 fetched_at = float(raw.get("fetched_at", fetched_at))
                 fp = str(raw.get("session_fingerprint", "anon"))
-            except Exception:
-                pass
         return parse_puzzle_html(
             html,
             self.workspace.year,
@@ -213,8 +200,7 @@ class AocClient:
         cached = self.load_cached_puzzle(day)
         if cached is None:
             return True
-        current_fp = self.workspace.session_fingerprint()
-        return cached.session_fingerprint != current_fp
+        return cached.session_fingerprint != self.workspace.session_fingerprint()
 
     async def fetch_puzzle(
         self,
@@ -240,7 +226,7 @@ class AocClient:
         url = f"{AOC_BASE}/{self.workspace.year}/day/{day}"
         try:
             resp = await self._throttled_request("GET", url)
-        except Exception as exc:
+        except httpx.HTTPError as exc:
             return cached, f"Network error fetching puzzle: {exc}"
 
         if resp.status_code == 404:
@@ -282,12 +268,12 @@ class AocClient:
         url = f"{AOC_BASE}/{self.workspace.year}/day/{day}/input"
         try:
             resp = await self._throttled_request("GET", url)
-        except Exception as exc:
+        except httpx.HTTPError as exc:
             return False, f"Network error fetching input: {exc}"
 
         if resp.status_code == 404:
             return False, f"Day {day} input not unlocked yet (HTTP 404)"
-        if resp.status_code in (400, 401, 500) or "Please log in" in resp.text:
+        if resp.status_code in {400, 401, 500} or "Please log in" in resp.text:
             return False, "Invalid or expired AOC_SESSION cookie (press [s] to update)"
         if resp.status_code >= 400:
             return False, f"HTTP {resp.status_code} fetching input"
@@ -316,7 +302,7 @@ class AocClient:
                 url,
                 data={"level": part_key, "answer": ans},
             )
-        except Exception as exc:
+        except httpx.HTTPError as exc:
             return False, f"Network error submitting answer: {exc}"
 
         soup = BeautifulSoup(resp.text, "html.parser")

@@ -1,17 +1,18 @@
-from __future__ import annotations
-
 import hashlib
 import json
 import os
 import re
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 # Advent of Code unlocks at 00:00 EST (UTC-5) every December day
-AOC_EST = timezone(timedelta(hours=-5))
+AOC_EST = timezone(timedelta(hours=-5), name="EST")
+
+type SubmissionsMap = dict[str, dict[str, str]]
 
 
 def atomic_write_text(path: Path, content: str, *, mode: int | None = None) -> None:
@@ -24,14 +25,12 @@ def atomic_write_text(path: Path, content: str, *, mode: int | None = None) -> N
             os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)
     except BaseException:
-        try:
+        with suppress(OSError):
             os.unlink(tmp_name)
-        except OSError:
-            pass
         raise
 
 
-@dataclass
+@dataclass(slots=True)
 class Workspace:
     root: Path
     year: int
@@ -89,29 +88,29 @@ class Workspace:
         return unlock_dt - current
 
     def get_session(self) -> str | None:
-        env_val = _clean_session(os.environ.get("AOC_SESSION", ""))
-        if env_val:
+        if env_val := _clean_session(os.environ.get("AOC_SESSION", "")):
             return env_val
 
         dotenv = self.root / ".env"
         if dotenv.exists():
             for line in dotenv.read_text(encoding="utf-8", errors="ignore").splitlines():
                 parsed = _parse_env_line(line)
-                if parsed is not None:
-                    key, val = parsed
-                    if key in {"AOC_SESSION", "SESSION", "session"}:
-                        cleaned = _clean_session(val)
-                        if cleaned:
-                            return cleaned
+                if parsed is None:
+                    continue
+                key, val = parsed
+                if key in {"AOC_SESSION", "SESSION", "session"} and (
+                    cleaned := _clean_session(val)
+                ):
+                    return cleaned
 
         for candidate in (
             self.root / ".aoc_session",
             Path.home() / ".config" / "aoc" / "session",
         ):
-            if candidate.exists():
-                cleaned = _clean_session(candidate.read_text(encoding="utf-8", errors="ignore"))
-                if cleaned:
-                    return cleaned
+            if candidate.exists() and (
+                cleaned := _clean_session(candidate.read_text(encoding="utf-8", errors="ignore"))
+            ):
+                return cleaned
 
         return None
 
@@ -129,19 +128,17 @@ class Workspace:
         atomic_write_text(target, cleaned + "\n", mode=0o600)
         return target
 
-    def load_submissions(self, day: int) -> dict[str, dict[str, str]]:
+    def load_submissions(self, day: int) -> SubmissionsMap:
         p = self.submissions_path(day)
         if not p.exists():
             return {"1": {}, "2": {}}
-        try:
+        with suppress(OSError, json.JSONDecodeError):
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 return {
-                    "1": dict(data.get("1", {})) if isinstance(data.get("1"), dict) else {},
-                    "2": dict(data.get("2", {})) if isinstance(data.get("2"), dict) else {},
+                    "1": dict(data["1"]) if isinstance(data.get("1"), dict) else {},
+                    "2": dict(data["2"]) if isinstance(data.get("2"), dict) else {},
                 }
-        except Exception:
-            pass
         return {"1": {}, "2": {}}
 
     def save_submissions(self, day: int, data: dict[str, Any]) -> None:
@@ -154,7 +151,7 @@ def _parse_env_line(raw: str) -> tuple[str, str] | None:
     if not line or line.startswith("#") or "=" not in line:
         return None
     if line.startswith(("export ", "export\t")):
-        line = line[len("export"):].strip()
+        line = line[len("export") :].strip()
     key, val = line.split("=", 1)
     key = key.strip()
     val = val.strip()
@@ -172,9 +169,9 @@ def _parse_env_line(raw: str) -> tuple[str, str] | None:
 def _clean_session(raw: str) -> str:
     val = raw.strip().strip('"').strip("'")
     if val.lower().startswith("cookie:"):
-        val = val[len("cookie:"):].strip()
+        val = val[len("cookie:") :].strip()
     if val.startswith("session="):
-        val = val[len("session="):]
+        val = val[len("session=") :]
     val = val.strip()
     if not val or any(ch.isspace() or ord(ch) < 32 for ch in val):
         return ""

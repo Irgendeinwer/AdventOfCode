@@ -1,4 +1,4 @@
-from __future__ import annotations
+from typing import Any, ClassVar
 
 from pygments.style import Style as PygmentsStyle
 from pygments.token import (
@@ -12,9 +12,9 @@ from pygments.token import (
     Operator,
     Punctuation,
     String,
-    Text as TokenText,
     Token,
 )
+from pygments.token import Text as TokenText
 from textual.theme import Theme
 
 # Gruvbox Material Mix Medium (Dark) palette — sainnhe/gruvbox-material
@@ -84,7 +84,7 @@ class GruvboxMaterialMixStyle(PygmentsStyle):
     background_color = BG0
     highlight_color = BG2
 
-    styles = {
+    styles: ClassVar[dict[Any, str]] = {
         Token: FG0,
         TokenText: FG0,
         Punctuation: GREY2,

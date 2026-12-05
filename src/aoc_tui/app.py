@@ -1,11 +1,12 @@
-from __future__ import annotations
-
 import argparse
 import os
 import shlex
 import subprocess
 import webbrowser
+from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
+from typing import ClassVar
 
 from rich.syntax import PygmentsSyntaxTheme, Syntax
 from rich.text import Text
@@ -65,7 +66,7 @@ class DayListItem(ListItem):
 
 
 class SessionModal(ModalScreen[str | None]):
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "cancel", "Cancel")]
 
     DEFAULT_CSS = """
     SessionModal {
@@ -148,7 +149,7 @@ class SessionModal(ModalScreen[str | None]):
 
 
 class SubmitModal(ModalScreen[bool]):
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "cancel", "Cancel")]
 
     DEFAULT_CSS = """
     SubmitModal {
@@ -201,7 +202,7 @@ class SubmitModal(ModalScreen[bool]):
 
 
 class MainScreen(Screen):
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("e", "open_solution", "Open"),
         Binding("r", "run_solution", "Run"),
         Binding("t", "test_solution", "Test"),
@@ -250,9 +251,8 @@ class MainScreen(Screen):
                 ]
                 yield ListView(*items, id="day-list")
 
-            with Vertical(id="puzzle-pane"):
-                with VerticalScroll(id="puzzle-scroll"):
-                    yield Markdown("Loading puzzle...", id="puzzle-md")
+            with Vertical(id="puzzle-pane"), VerticalScroll(id="puzzle-scroll"):
+                yield Markdown("Loading puzzle...", id="puzzle-md")
 
             with Vertical(id="solution-pane"):
                 with Horizontal(id="action-bar"):
@@ -264,18 +264,26 @@ class MainScreen(Screen):
                     yield Button("Session [s]", id="btn-session", classes="tb-btn", compact=True)
 
                 with TabbedContent(id="right-tabs"):
-                    with TabPane("Code", id="tab-code"):
-                        with ScrollableContainer(classes="scroll-box"):
-                            yield Static("", id="code-view")
-                    with TabPane("Input", id="tab-input"):
-                        with ScrollableContainer(classes="scroll-box"):
-                            yield Static("", id="input-view")
-                    with TabPane("Sample", id="tab-sample"):
-                        with ScrollableContainer(classes="scroll-box"):
-                            yield Static("", id="sample-view")
-                    with TabPane("Output", id="tab-output"):
-                        with ScrollableContainer(classes="scroll-box"):
-                            yield Static("Run or test your solution to see output.", id="output-view")
+                    with (
+                        TabPane("Code", id="tab-code"),
+                        ScrollableContainer(classes="scroll-box"),
+                    ):
+                        yield Static("", id="code-view")
+                    with (
+                        TabPane("Input", id="tab-input"),
+                        ScrollableContainer(classes="scroll-box"),
+                    ):
+                        yield Static("", id="input-view")
+                    with (
+                        TabPane("Sample", id="tab-sample"),
+                        ScrollableContainer(classes="scroll-box"),
+                    ):
+                        yield Static("", id="sample-view")
+                    with (
+                        TabPane("Output", id="tab-output"),
+                        ScrollableContainer(classes="scroll-box"),
+                    ):
+                        yield Static("Run or test your solution to see output.", id="output-view")
 
                 with Horizontal(id="result-box"):
                     yield Static("P1: -   |   P2: -", id="result-summary")
@@ -297,8 +305,7 @@ class MainScreen(Screen):
         day_list.index = self.current_day - 1
 
         for d in range(1, self.workspace.total_days + 1):
-            cached = self.client.load_cached_puzzle(d)
-            if cached is not None:
+            if (cached := self.client.load_cached_puzzle(d)) is not None:
                 self.puzzles[d] = cached
         self._refresh_sidebar()
         await self.select_day(self.current_day, fetch_if_missing=self.auto_fetch)
@@ -324,7 +331,7 @@ class MainScreen(Screen):
 
         row = Text()
         if not unlocked:
-            row.append(f"{day:02d} ×  locked", style=GREY0)
+            row.append(f"{day:02d} -- locked", style=GREY0)
             return row
 
         row.append(f"{day:02d} ", style=FG0)
@@ -349,8 +356,7 @@ class MainScreen(Screen):
         for d in range(1, self.workspace.total_days + 1):
             item = self.query_one(f"#day-{d:02d}", DayListItem)
             item.set_text(self._format_day_row(d))
-            puz = self.puzzles.get(d)
-            if puz is not None:
+            if (puz := self.puzzles.get(d)) is not None:
                 earned += int(puz.part1_solved) + int(puz.part2_solved)
 
         total_stars = self.workspace.total_days * 2
@@ -489,8 +495,7 @@ class MainScreen(Screen):
             self.puzzles[day] = puzzle
             await self.query_one("#puzzle-md", Markdown).update(puzzle.markdown)
         else:
-            unlocked = self.workspace.is_unlocked(day)
-            if unlocked:
+            if self.workspace.is_unlocked(day):
                 msg = f"# Day {day}\n\n_Fetching puzzle..._"
             else:
                 delta = self.workspace.time_until_unlock(day)
@@ -505,9 +510,15 @@ class MainScreen(Screen):
         self._refresh_code_and_inputs()
         self._set_status(f"Day {day:02d}")
 
-        if fetch_if_missing and self.workspace.is_unlocked(day):
-            if self.client.needs_puzzle_refresh(day) or not self.workspace.input_path(day).exists():
-                self.fetch_single_day(day, force=False)
+        if (
+            fetch_if_missing
+            and self.workspace.is_unlocked(day)
+            and (
+                self.client.needs_puzzle_refresh(day)
+                or not self.workspace.input_path(day).exists()
+            )
+        ):
+            self.fetch_single_day(day, force=False)
 
     @on(ListView.Highlighted, "#day-list")
     async def handle_day_highlighted(self, event: ListView.Highlighted) -> None:
@@ -551,7 +562,10 @@ class MainScreen(Screen):
             if day not in unlocked:
                 continue
             need_puzzle = self.client.needs_puzzle_refresh(day)
-            need_input = bool(self.workspace.get_session()) and not self.workspace.input_path(day).exists()
+            need_input = (
+                bool(self.workspace.get_session())
+                and not self.workspace.input_path(day).exists()
+            )
             if not need_puzzle and not need_input:
                 continue
             if need_puzzle:
@@ -568,24 +582,24 @@ class MainScreen(Screen):
         self._set_status("Sync complete")
 
     @on(Button.Pressed)
-    async def handle_buttons(self, event: Button.Pressed) -> None:
-        bid = event.button.id
-        if bid == "btn-open":
-            await self.action_open_solution()
-        elif bid == "btn-run":
-            self.action_run_solution()
-        elif bid == "btn-test":
-            self.action_test_solution()
-        elif bid == "btn-stop":
-            self.action_stop_execution()
-        elif bid == "btn-fetch":
-            self.action_refresh_day()
-        elif bid == "btn-session":
-            self.action_set_session()
-        elif bid == "btn-submit-1":
-            self.action_submit_part(1)
-        elif bid == "btn-submit-2":
-            self.action_submit_part(2)
+    def handle_buttons(self, event: Button.Pressed) -> None:
+        match event.button.id:
+            case "btn-open":
+                self.action_open_solution()
+            case "btn-run":
+                self.action_run_solution()
+            case "btn-test":
+                self.action_test_solution()
+            case "btn-stop":
+                self.action_stop_execution()
+            case "btn-fetch":
+                self.action_refresh_day()
+            case "btn-session":
+                self.action_set_session()
+            case "btn-submit-1":
+                self.action_submit_part(1)
+            case "btn-submit-2":
+                self.action_submit_part(2)
 
     def _open_file_in_editor(self, path: Path) -> None:
         editor_cmd = find_editor()
@@ -593,7 +607,7 @@ class MainScreen(Screen):
         exe_name = os.path.basename(parts[0])
         if exe_name in GUI_EDITORS and "--wait" not in parts and "-w" not in parts:
             try:
-                subprocess.Popen([*parts, str(path)])
+                subprocess.Popen([*parts, str(path)], start_new_session=True)
                 self._set_status(f"Opened {path.name} in {exe_name} (auto-reloads)")
             except OSError as exc:
                 self.notify(f"Failed to launch '{editor_cmd}': {exc}", severity="error")
@@ -605,12 +619,16 @@ class MainScreen(Screen):
         except OSError as exc:
             self.notify(f"Failed to launch '{editor_cmd}': {exc}", severity="error")
 
-    async def action_open_solution(self) -> None:
+    def action_open_solution(self) -> None:
         d = self.current_day
         puzzle = self.puzzles.get(d)
         sample = puzzle.sample if puzzle else ""
         if not sample and self.workspace.sample_path(d).exists():
-            sample = self.workspace.sample_path(d).read_text(encoding="utf-8", errors="replace").strip("\n")
+            sample = (
+                self.workspace.sample_path(d)
+                .read_text(encoding="utf-8", errors="replace")
+                .strip("\n")
+            )
 
         sol_path = ensure_solution_file(self.workspace, d, sample=sample)
         self._open_file_in_editor(sol_path)
@@ -618,7 +636,7 @@ class MainScreen(Screen):
         self._refresh_code_and_inputs()
         self._refresh_sidebar()
 
-    async def action_open_input(self) -> None:
+    def action_open_input(self) -> None:
         inp_path = self.workspace.input_path(self.current_day)
         if not inp_path.exists():
             smp_path = self.workspace.sample_path(self.current_day)
@@ -638,7 +656,7 @@ class MainScreen(Screen):
             Text(f"{label} Day {d:02d}...", style=YELLOW)
         )
 
-        result = await run_solution(self.workspace, d, mode=mode, timeout=self.timeout)
+        result = await run_solution(self.workspace, d, mode=mode, timeout_seconds=self.timeout)
         if d == self.current_day:
             self.last_result = result
             self._render_run_result(result)
@@ -704,8 +722,7 @@ class MainScreen(Screen):
         self._execute("test")
 
     def action_stop_execution(self) -> None:
-        cancelled = self.app.workers.cancel_group(self, "runner")
-        if cancelled:
+        if self.app.workers.cancel_group(self, "runner"):
             self.query_one("#result-summary", Static).update(
                 Text("Execution stopped.", style=ORANGE)
             )
@@ -721,7 +738,11 @@ class MainScreen(Screen):
 
     def action_set_session(self) -> None:
         sess = self.workspace.get_session()
-        masked = f"{sess[:6]}...{sess[-4:]}" if sess and len(sess) > 10 else ("set" if sess else "not set")
+        masked = (
+            f"{sess[:6]}...{sess[-4:]}"
+            if sess and len(sess) > 10
+            else ("set" if sess else "not set")
+        )
 
         def on_done(val: str | None) -> None:
             if not val:
@@ -761,8 +782,7 @@ class MainScreen(Screen):
         ok, msg = await self.client.submit_answer(day, part, ans)
         self.notify(msg, severity="information" if ok else "warning", timeout=8.0)
 
-        cached = self.client.load_cached_puzzle(day)
-        if cached is not None:
+        if (cached := self.client.load_cached_puzzle(day)) is not None:
             self.puzzles[day] = cached
             if day == self.current_day:
                 await self.query_one("#puzzle-md", Markdown).update(cached.markdown)
@@ -813,7 +833,7 @@ def _part_style(
     return f"bold {FG0}"
 
 
-def _format_timedelta(delta) -> str:
+def _format_timedelta(delta: timedelta) -> str:
     total = max(0, int(delta.total_seconds()))
     days, rem = divmod(total, 86400)
     hours, rem = divmod(rem, 3600)
@@ -1093,7 +1113,7 @@ class AocApp(App):
         await self.client.aclose()
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Advent of Code Python TUI")
     parser.add_argument(
         "--year",
