@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 SAMPLE = r"""
 57
 57
@@ -59,8 +57,8 @@ def test_part2() -> None:
 
 
 if __name__ == "__main__":
-    from pathlib import Path
     import sys
+    from pathlib import Path
 
     default_input = Path(__file__).parents[2] / "inputs" / "2026" / "day01.txt"
     input_path = Path(sys.argv[1]) if len(sys.argv) > 1 else default_input
