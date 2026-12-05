@@ -1,0 +1,9 @@
+.aoc_cache/
+.aoc_session
+.env
+inputs/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+result
